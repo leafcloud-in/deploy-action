@@ -1,0 +1,78 @@
+name: LeafCloud build
+description: Build a LeafCloud app image into an OCI archive with `leaf ci build`. Needs no LeafCloud token.
+
+branding:
+  icon: package
+  color: blue
+
+inputs:
+  app:
+    description: The LeafCloud app this workflow deploys.
+    required: true
+  folder:
+    description: The app's folder in the repository. Defaults to the current folder.
+    required: false
+  dockerfile:
+    description: The Dockerfile to build. Defaults to `Dockerfile` in the app folder.
+    required: false
+  context:
+    description: The build context. Defaults to the app folder.
+    required: false
+  in:
+    description: Folder holding run.json, progress-token and build.env from `leaf ci start`.
+    required: false
+    default: ${{ runner.temp }}/leafcloud
+  archive:
+    description: Where the OCI archive is written.
+    required: false
+    default: ${{ runner.temp }}/leafcloud/image.oci
+  artifact:
+    description: Name of the artifact the image archive is uploaded under.
+    required: false
+    default: leafcloud-image
+
+runs:
+  using: composite
+  steps:
+    - name: Install leaf
+      shell: bash
+      # scripts/release-deploy-action.sh fills these from crates/tb-api/src/onboarding_templates.rs.
+      env:
+        LEAF_INSTALLER_URL: https://leafcloud.in/install-v1.sh
+        LEAF_INSTALLER_SHA256: 3dd535041d7d5cd8cc6ad70d303d34173609ac7a2574e8fa55a317f3788e9650
+      run: |
+        set -euo pipefail
+        # The installer verifies the minisign signature of the leaf binary; the pinned SHA-256 checks the
+        # installer itself, so a replaced script fails here instead of running.
+        curl -fsSL "$LEAF_INSTALLER_URL" -o "$RUNNER_TEMP/leaf-install.sh"
+        echo "$LEAF_INSTALLER_SHA256  $RUNNER_TEMP/leaf-install.sh" | sha256sum -c -
+        sh "$RUNNER_TEMP/leaf-install.sh"
+        echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+    - name: Expose the Actions cache runtime
+      uses: crazy-max/ghaction-github-runtime@878d8b7a6623bf7103d29f99dc61bf060c1253a5 # v4.1.0
+
+    - name: Build the image
+      shell: bash
+      env:
+        APP: ${{ inputs.app }}
+        FOLDER: ${{ inputs.folder }}
+        DOCKERFILE: ${{ inputs.dockerfile }}
+        CONTEXT: ${{ inputs.context }}
+        RUN_DIR: ${{ inputs.in }}
+        ARCHIVE: ${{ inputs.archive }}
+      run: |
+        set -euo pipefail
+        args=(ci build --app "$APP" --in "$RUN_DIR" --archive "$ARCHIVE")
+        if [ -n "$FOLDER" ]; then args+=(--folder "$FOLDER"); fi
+        if [ -n "$DOCKERFILE" ]; then args+=(--dockerfile "$DOCKERFILE"); fi
+        if [ -n "$CONTEXT" ]; then args+=(--context "$CONTEXT"); fi
+        leaf "${args[@]}"
+
+    - name: Upload the image
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      with:
+        name: ${{ inputs.artifact }}
+        path: ${{ inputs.archive }}
+        retention-days: 1
+        if-no-files-found: error

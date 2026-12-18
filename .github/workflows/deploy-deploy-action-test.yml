@@ -1,0 +1,103 @@
+# End-to-end test of this action. It runs in leafcloud-in/deploy-action against a
+# LeafCloud test app, so the action is taken from this checkout (`./`), never from `@v1`.
+#
+# Before tagging a release, the repository needs:
+#   - the variable LEAFCLOUD_TEST_APP: a LeafCloud app linked to this repository, serving
+#     the image below on port 8000;
+#   - a LeafCloud link for this repository (`leaf ci trust github leafcloud-in/deploy-action
+#     --app <app>`), so `leaf ci start` can exchange the GitHub OIDC token.
+# A link lets only the workflow file `deploy-<app>.yml` deploy, so this file is named after the
+# test app, deploy-action-test.
+# scripts/release-deploy-action.sh dispatches this workflow on the release tag and waits for
+# it before moving v1.
+name: Test deploy action
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: test-deploy-action
+  cancel-in-progress: false
+
+jobs:
+  start:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Install leaf
+        env:
+          LEAF_INSTALLER_URL: https://leafcloud.in/install-v1.sh
+          LEAF_INSTALLER_SHA256: 3dd535041d7d5cd8cc6ad70d303d34173609ac7a2574e8fa55a317f3788e9650
+        run: |
+          set -euo pipefail
+          curl -fsSL "$LEAF_INSTALLER_URL" -o "$RUNNER_TEMP/leaf-install.sh"
+          echo "$LEAF_INSTALLER_SHA256  $RUNNER_TEMP/leaf-install.sh" | sha256sum -c -
+          sh "$RUNNER_TEMP/leaf-install.sh"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Open the deploy run
+        env:
+          APP: ${{ vars.LEAFCLOUD_TEST_APP }}
+        run: leaf ci start --app "$APP" --out "$RUNNER_TEMP/leafcloud"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: leafcloud-run
+          path: ${{ runner.temp }}/leafcloud
+          retention-days: 1
+
+  build:
+    needs: start
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: leafcloud-run
+          path: ${{ runner.temp }}/leafcloud
+      - name: Write a tiny build context
+        run: |
+          mkdir -p "$RUNNER_TEMP/context"
+          printf 'FROM python:3.12-alpine\nWORKDIR /app\nEXPOSE 8000\nCMD ["python3", "-m", "http.server", "8000"]\n' > "$RUNNER_TEMP/context/Dockerfile"
+      - uses: ./
+        with:
+          app: ${{ vars.LEAFCLOUD_TEST_APP }}
+          in: ${{ runner.temp }}/leafcloud
+          archive: ${{ runner.temp }}/leafcloud/image.oci
+          artifact: leafcloud-image
+          context: ${{ runner.temp }}/context
+          dockerfile: ${{ runner.temp }}/context/Dockerfile
+
+  deploy:
+    needs: [start, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Install leaf
+        env:
+          LEAF_INSTALLER_URL: https://leafcloud.in/install-v1.sh
+          LEAF_INSTALLER_SHA256: 3dd535041d7d5cd8cc6ad70d303d34173609ac7a2574e8fa55a317f3788e9650
+        run: |
+          set -euo pipefail
+          curl -fsSL "$LEAF_INSTALLER_URL" -o "$RUNNER_TEMP/leaf-install.sh"
+          echo "$LEAF_INSTALLER_SHA256  $RUNNER_TEMP/leaf-install.sh" | sha256sum -c -
+          sh "$RUNNER_TEMP/leaf-install.sh"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: leafcloud-run
+          path: ${{ runner.temp }}/leafcloud
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: leafcloud-image
+          path: ${{ runner.temp }}/leafcloud
+      - name: Upload and deploy
+        env:
+          APP: ${{ vars.LEAFCLOUD_TEST_APP }}
+        run: leaf ci deploy --app "$APP" --archive "$RUNNER_TEMP/leafcloud/image.oci" --in "$RUNNER_TEMP/leafcloud"
